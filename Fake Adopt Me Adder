@@ -1,0 +1,588 @@
+-- Fake Friend Adder - With k.p.txt UI Styling  
+-- Adds friends to the game's FriendsApp with animated, modern UI  
+-- FIXED: Can scroll to see real friends + loading issues fixed  
+  
+local Players = game:GetService('Players')  
+local ReplicatedStorage = game:GetService('ReplicatedStorage')  
+local TweenService = game:GetService('TweenService')  
+local RunService = game:GetService('RunService')  
+local UserInputService = game:GetService('UserInputService')  
+local LocalPlayer = Players.LocalPlayer  
+  
+pcall(function()  
+    setthreadidentity(2)  
+end)  
+  
+-- Load Fsys with proper error handling  
+local Fsys  
+local load  
+local UIManager  
+local FriendsApp  
+  
+-- Wait for ReplicatedStorage to be ready  
+local function waitForFsys()  
+    local maxAttempts = 50  
+    local attempt = 0  
+      
+    while attempt < maxAttempts do  
+        pcall(function()  
+            Fsys = require(ReplicatedStorage:WaitForChild('Fsys', 5))  
+        end)  
+          
+        if Fsys then  
+            pcall(function()  
+                load = Fsys.load  
+                UIManager = load('UIManager')  
+            end)  
+            break  
+        end  
+          
+        attempt = attempt + 1  
+        task.wait(0.2)  
+    end  
+      
+    if not UIManager then  
+        warn("âŒ Failed to load UIManager")  
+        return false  
+    end  
+      
+    -- Wait for UIManager initialization  
+    if UIManager.wait_for_initialization then  
+        local success = pcall(function()  
+            UIManager:wait_for_initialization()  
+        end)  
+        if not success then  
+            task.wait(3)  
+        end  
+    else  
+        task.wait(3)  
+    end  
+      
+    -- Get FriendsApp  
+    pcall(function()  
+        FriendsApp = UIManager.apps.FriendsApp  
+    end)  
+      
+    return FriendsApp ~= nil  
+end  
+  
+if not waitForFsys() then  
+    warn("âŒ FriendsApp not found in UIManager.apps")  
+    return  
+end  
+  
+print("âœ… FriendsApp module loaded successfully")  
+  
+-- ===== FAKE FRIENDS STORAGE =====  
+local fakeFriendsData = {}  
+_G.fakeFriendsData = fakeFriendsData  
+  
+-- Store original functions  
+local original_render_friends_row  
+local original_refresh_friends  
+local original_render_page_of_friends  
+  
+-- Safely store original functions  
+pcall(function()  
+    original_render_friends_row = FriendsApp.render_friends_row  
+    original_refresh_friends = FriendsApp.refresh_friends  
+    original_render_page_of_friends = FriendsApp.render_page_of_friends  
+end)  
+  
+-- Helper function to generate fake user ID (with caching)  
+local fakeIdCache = {}  
+local function generateFakeUserId(username)  
+    if fakeIdCache[username] then  
+        return fakeIdCache[username]  
+    end  
+      
+    local hash = 5381  
+    for i = 1, #username do  
+        hash = ((hash * 33) + string.byte(username, i)) % 999999999  
+    end  
+      
+    local userId = math.abs(hash % 2147000000) + 1000000  
+    fakeIdCache[username] = userId  
+    return userId  
+end  
+  
+-- FIXED: Proper friend rendering that preserves scrolling  
+function FriendsApp:render_friends_row_hooked(friendData)  
+    if not friendData then return end  
+      
+    if friendData.IsFake then  
+        -- Check if this fake friend is already rendered  
+        local entryName = "FakeFriendEntry_" .. friendData.UserName  
+        local existingEntry = self.friends_content and self.friends_content:FindFirstChild(entryName)  
+        if existingEntry then  
+            return  
+        end  
+          
+        -- Only proceed if we have the template  
+        if not self.entry_template then  
+            warn("âš ï¸ Entry template not available yet")  
+            return  
+        end  
+          
+        -- Custom rendering for fake friends  
+        local success, entry = pcall(function()  
+            local newEntry = self.entry_template:clone()  
+            newEntry.Name = entryName  
+            newEntry.Player.Text = friendData.UserName  
+            newEntry.LayoutOrder = 0  -- Place at the top but allows scrolling past  
+              
+            -- Set avatar image  
+            local imageUrl = "https://www.roblox.com/headshot-thumbnail/image?width=60&height=60&format=png&userid=" .. friendData.VisitorId  
+            newEntry.AvatarPic.Image = imageUrl  
+              
+            return newEntry  
+        end)  
+          
+        if not success or not entry then  
+            warn("âš ï¸ Failed to create fake friend entry")  
+            return  
+        end  
+          
+        -- Parent to friends_content  
+        entry.Parent = self.friends_content  
+          
+        -- Setup button  
+        pcall(function()  
+            local buttonWrapper = self.UIManager.wrap(entry.Button, "DepthButton")  
+            buttonWrapper:start()  
+            buttonWrapper:set_state("unpressable")  
+              
+            -- Set button text  
+            entry.Button.Face.TextLabel.Text = "Offline"  
+            entry.Button.Face.TextLabel.TextColor3 = Color3.fromRGB(255, 255, 255)  
+              
+            -- Hide settings but keep delete functionality  
+            entry.Settings.Visible = false  
+            entry.Settings.MouseButton1Click:Connect(function()  
+                entry:Destroy()  
+                for i, friend in pairs(fakeFriendsData) do  
+                    if friend.UserName == friendData.UserName then  
+                        table.remove(fakeFriendsData, i)  
+                        break  
+                    end  
+                end  
+            end)  
+        end)  
+          
+        return  
+    end  
+      
+    -- Call original function for real friends  
+    if original_render_friends_row then  
+        pcall(function()  
+            original_render_friends_row(self, friendData)  
+        end)  
+    end  
+end  
+  
+-- FIXED: Refresh friends without breaking scrolling  
+function FriendsApp:refresh_friends_hooked()  
+    if original_refresh_friends then  
+        pcall(function()  
+            original_refresh_friends(self)  
+        end)  
+    end  
+      
+    -- Re-render fake friends after refresh with proper ordering  
+    task.spawn(function()  
+        task.wait(0.3)  
+        for _, fakeFriend in pairs(fakeFriendsData) do  
+            pcall(function()  
+                self:render_friends_row(fakeFriend)  
+            end)  
+        end  
+    end)  
+end  
+  
+-- FIXED: Preserve original render_page function  
+function FriendsApp:render_page_of_friends_hooked()  
+    if original_render_page_of_friends then  
+        pcall(function()  
+            original_render_page_of_friends(self)  
+        end)  
+    end  
+end  
+  
+-- Apply hooks safely  
+pcall(function()  
+    FriendsApp.render_friends_row = FriendsApp.render_friends_row_hooked  
+    FriendsApp.refresh_friends = FriendsApp.refresh_friends_hooked  
+    FriendsApp.render_page_of_friends = FriendsApp.render_page_of_friends_hooked  
+end)  
+  
+-- FIXED: Add friend method with better error handling  
+function FriendsApp:addFakeFriend(username)  
+    -- Wait for FriendsApp to be ready  
+    local maxWait = 30  
+    local waited = 0  
+    while (not self or not self.friends_content) and waited < maxWait do  
+        task.wait(0.2)  
+        waited = waited + 0.2  
+    end  
+      
+    if not self or not self.friends_content then  
+        warn("âš ï¸ FriendsApp not ready yet")  
+        return false  
+    end  
+      
+    username = username:gsub("^%s+", ""):gsub("%s+$", "")  
+      
+    if username == "" or #username < 3 or #username > 20 then  
+        warn("âš ï¸ Invalid username (3-20 characters)")  
+        return false  
+    end  
+      
+    -- Check if already exists  
+    for _, friend in pairs(fakeFriendsData) do  
+        if friend.UserName == username then  
+            warn("âš ï¸ Fake friend already exists: " .. username)  
+            return false  
+        end  
+    end  
+      
+    -- Get user ID  
+    local userId = nil  
+    local success = pcall(function()  
+        userId = Players:GetUserIdFromNameAsync(username)  
+    end)  
+      
+    if not success or not userId then  
+        warn("âš ï¸ Could not find user: " .. username)  
+        return false  
+    end  
+      
+    local fakeData = {  
+        UserName = username,  
+        VisitorId = userId,  
+        PlaceId = 0,  
+        IsFake = true  
+    }  
+      
+    table.insert(fakeFriendsData, fakeData)  
+      
+    -- Render immediately  
+    pcall(function()  
+        self:render_friends_row(fakeData)  
+    end)  
+      
+    print("âœ“ Added fake friend: " .. username .. " (ID: " .. userId .. ")")  
+    return true  
+end  
+  
+function FriendsApp:clearAllFakeFriends()  
+    local count = #fakeFriendsData  
+    fakeFriendsData = {}  
+      
+    -- Remove fake entries  
+    if self.friends_content then  
+        for _, child in pairs(self.friends_content:GetChildren()) do  
+            if string.match(child.Name, "^FakeFriendEntry_") then  
+                pcall(function()  
+                    child:Destroy()  
+                end)  
+            end  
+        end  
+    end  
+      
+    print("âœ“ Cleared " .. count .. " fake friends")  
+end  
+  
+-- ===== STYLED UI from k.p.txt =====  
+local function createStyledUI()  
+    local playerGui = LocalPlayer:WaitForChild('PlayerGui')  
+      
+    -- Main container  
+    local screenGui = Instance.new('ScreenGui')  
+    screenGui.Name = 'FakeFriendAdderStyled'  
+    screenGui.ResetOnSpawn = false  
+    screenGui.Parent = playerGui  
+      
+    -- Color palette  
+    local colorPalette = {  
+        Color3.fromRGB(170, 0, 255),  
+        Color3.fromRGB(120, 0, 255),  
+        Color3.fromRGB(0, 100, 255),  
+        Color3.fromRGB(0, 200, 255),  
+        Color3.fromRGB(0, 255, 150),  
+        Color3.fromRGB(0, 255, 100),  
+        Color3.fromRGB(255, 100, 0),  
+        Color3.fromRGB(255, 50, 150),  
+    }  
+      
+    -- Main frame  
+    local mainFrame = Instance.new('Frame')  
+    mainFrame.Name = 'MainFrame'  
+    mainFrame.Size = UDim2.new(0, 320, 0, 350)  
+    mainFrame.Position = UDim2.new(0.5, -160, 0.4, -175)  
+    mainFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 40)  
+    mainFrame.BackgroundTransparency = 1  
+    mainFrame.BorderSizePixel = 0  
+    mainFrame.ZIndex = 1  
+    mainFrame.Parent = screenGui  
+  
+    -- Rounded corners  
+    local uiCorner = Instance.new('UICorner')  
+    uiCorner.CornerRadius = UDim.new(0, 10)  
+    uiCorner.Parent = mainFrame  
+  
+    -- Animated stroke  
+    local uiStroke = Instance.new('UIStroke')  
+    uiStroke.Color = Color3.fromRGB(170, 0, 255)  
+    uiStroke.Thickness = 3  
+    uiStroke.Transparency = 0  
+    uiStroke.Parent = mainFrame  
+  
+    -- Black background frame  
+    local blackFrame = Instance.new('Frame')  
+    blackFrame.Size = UDim2.new(0, 330, 0, 360)  
+    blackFrame.BackgroundColor3 = Color3.new(0, 0, 0)  
+    blackFrame.BackgroundTransparency = 0  
+    blackFrame.BorderSizePixel = 0  
+    blackFrame.ZIndex = 0  
+    blackFrame.Parent = screenGui  
+  
+    local blackCorner = Instance.new('UICorner')  
+    blackCorner.CornerRadius = UDim.new(0, 15.5)  
+    blackCorner.Parent = blackFrame  
+  
+    -- Position sync  
+    mainFrame:GetPropertyChangedSignal('Position'):Connect(function()  
+        blackFrame.Position = UDim2.new(  
+            mainFrame.Position.X.Scale,  
+            mainFrame.Position.X.Offset - 5,  
+            mainFrame.Position.Y.Scale,  
+            mainFrame.Position.Y.Offset - 5  
+        )  
+    end)  
+  
+    blackFrame.Position = UDim2.new(  
+        mainFrame.Position.X.Scale,  
+        mainFrame.Position.X.Offset - 5,  
+        mainFrame.Position.Y.Scale,  
+        mainFrame.Position.Y.Offset - 5  
+    )  
+  
+    -- Stroke animation  
+    local TRANSITION_TIME = 4  
+    local currentIndex = 1  
+  
+    local function animateToNextColor()  
+        local nextIndex = currentIndex % #colorPalette + 1  
+  
+        TweenService:Create(  
+            uiStroke,  
+            TweenInfo.new(TRANSITION_TIME, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),  
+            { Color = colorPalette[nextIndex] }  
+        ):Play()  
+  
+        currentIndex = nextIndex  
+        task.wait(TRANSITION_TIME)  
+        animateToNextColor()  
+    end  
+    coroutine.wrap(animateToNextColor)()  
+  
+    -- Title  
+    local titleLabel = Instance.new('TextLabel')  
+    titleLabel.Size = UDim2.new(1, 0, 0, 35)  
+    titleLabel.Position = UDim2.new(0, 0, 0, 0)  
+    titleLabel.BackgroundTransparency = 1  
+    titleLabel.Text = 'Friend Adder'  
+    titleLabel.Font = Enum.Font.FredokaOne  
+    titleLabel.TextSize = 22  
+    titleLabel.TextColor3 = Color3.fromRGB(240, 240, 255)  
+    titleLabel.Parent = mainFrame  
+  
+    -- Content frame  
+    local content = Instance.new('Frame')  
+    content.Name = 'Content'  
+    content.Size = UDim2.new(1, -20, 1, -45)  
+    content.Position = UDim2.new(0, 10, 0, 40)  
+    content.BackgroundTransparency = 1  
+    content.Parent = mainFrame  
+  
+    -- Input label  
+    local inputLabel = Instance.new('TextLabel')  
+    inputLabel.Size = UDim2.new(1, 0, 0, 20)  
+    inputLabel.BackgroundTransparency = 1  
+    inputLabel.TextColor3 = Color3.fromRGB(200, 200, 200)  
+    inputLabel.TextSize = 12  
+    inputLabel.Font = Enum.Font.FredokaOne  
+    inputLabel.Text = 'Enter username:'  
+    inputLabel.TextXAlignment = Enum.TextXAlignment.Left  
+    inputLabel.Parent = content  
+  
+    -- Input TextBox  
+    local input = Instance.new('TextBox')  
+    input.Size = UDim2.new(1, 0, 0, 32)  
+    input.Position = UDim2.new(0, 0, 0, 22)  
+    input.BackgroundColor3 = Color3.fromRGB(40, 40, 50)  
+    input.BackgroundTransparency = 0.2  
+    input.TextColor3 = Color3.fromRGB(255, 255, 255)  
+    input.TextSize = 14  
+    input.Font = Enum.Font.FredokaOne  
+    input.PlaceholderText = 'Type username here...'  
+    input.Text = ''  
+    input.ClearTextOnFocus = false  
+    input.Parent = content  
+  
+    local inputCorner = Instance.new('UICorner')  
+    inputCorner.CornerRadius = UDim.new(0, 8)  
+    inputCorner.Parent = input  
+  
+    local inputTextStroke = Instance.new('UIStroke')  
+    inputTextStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual  
+    inputTextStroke.Color = Color3.new(0, 0, 0)  
+    inputTextStroke.Thickness = 1.5  
+    inputTextStroke.Transparency = 0  
+    inputTextStroke.Parent = input  
+  
+    local inputGlow = Instance.new('UIStroke')  
+    inputGlow.ApplyStrokeMode = Enum.ApplyStrokeMode.Border  
+    inputGlow.Color = Color3.fromRGB(255, 255, 255)  
+    inputGlow.Thickness = 2  
+    inputGlow.Transparency = 0.25  
+    inputGlow.Parent = input  
+  
+    local inputPadding = Instance.new('UIPadding')  
+    inputPadding.PaddingLeft = UDim.new(0, 10)  
+    inputPadding.PaddingRight = UDim.new(0, 10)  
+    inputPadding.Parent = input  
+  
+    -- Buttons container (scrollable area for buttons only - friends are in separate FriendsApp)  
+    local buttonsContainer = Instance.new('Frame')  
+    buttonsContainer.Size = UDim2.new(1, 0, 0, 140)  
+    buttonsContainer.Position = UDim2.new(0, 0, 0, 60)  
+    buttonsContainer.BackgroundTransparency = 1  
+    buttonsContainer.Parent = content  
+  
+    local buttonsLayout = Instance.new('UIListLayout')  
+    buttonsLayout.FillDirection = Enum.FillDirection.Vertical  
+    buttonsLayout.Padding = UDim.new(0, 8)  
+    buttonsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center  
+    buttonsLayout.VerticalAlignment = Enum.VerticalAlignment.Top  
+    buttonsLayout.Parent = buttonsContainer  
+  
+    -- Function to create styled buttons  
+    local function createStyledButton(text, bgColor, onClick)  
+        local button = Instance.new('TextButton')  
+        button.Size = UDim2.new(0.9, 0, 0, 40)  
+        button.BackgroundColor3 = bgColor  
+        button.BackgroundTransparency = 0.1  
+        button.TextColor3 = Color3.fromRGB(255, 255, 255)  
+        button.TextSize = 16  
+        button.Font = Enum.Font.FredokaOne  
+        button.Text = text  
+        button.AutoButtonColor = false  
+        button.Parent = buttonsContainer  
+          
+        local btnCorner = Instance.new('UICorner')  
+        btnCorner.CornerRadius = UDim.new(0, 8)  
+        btnCorner.Parent = button  
+          
+        local btnStroke = Instance.new('UIStroke')  
+        btnStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border  
+        btnStroke.Color = Color3.fromRGB(255, 255, 255)  
+        btnStroke.Thickness = 1.5  
+        btnStroke.Transparency = 0.1  
+        btnStroke.Parent = button  
+          
+        local btnTextStroke = Instance.new('UIStroke')  
+        btnTextStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual  
+        btnTextStroke.Color = Color3.new(0, 0, 0)  
+        btnTextStroke.Thickness = 1.5  
+        btnTextStroke.Transparency = 0  
+        btnTextStroke.Parent = button  
+          
+        local originalBg = button.BackgroundColor3  
+        local originalStrokeColor = btnStroke.Color  
+        local originalStrokeThickness = btnStroke.Thickness  
+        local originalStrokeTransparency = btnStroke.Transparency  
+          
+        button.MouseEnter:Connect(function()  
+            button.BackgroundColor3 = Color3.new(  
+                math.min(bgColor.R + 0.1, 1),  
+                math.min(bgColor.G + 0.1, 1),  
+                math.min(bgColor.B + 0.1, 1)  
+            )  
+            TweenService:Create(btnStroke, TweenInfo.new(0.2), {  
+                Thickness = 2,  
+                Transparency = 0.05,  
+            }):Play()  
+        end)  
+          
+        button.MouseLeave:Connect(function()  
+            button.BackgroundColor3 = originalBg  
+            TweenService:Create(btnStroke, TweenInfo.new(0.2), {  
+                Thickness = originalStrokeThickness,  
+                Transparency = originalStrokeTransparency,  
+            }):Play()  
+        end)  
+          
+        button.MouseButton1Click:Connect(function()  
+            local successColor = Color3.fromRGB(0, 255, 0)  
+            local originalColor = btnStroke.Color  
+              
+            btnStroke.Color = successColor  
+            btnStroke.Thickness = 3  
+            btnStroke.Transparency = 0  
+              
+            task.delay(0.5, function()  
+                if button and button.Parent then  
+                    TweenService:Create(btnStroke, TweenInfo.new(0.5), {  
+                        Color = originalColor,  
+                        Thickness = originalStrokeThickness,  
+                        Transparency = originalStrokeTransparency,  
+                    }):Play()  
+                end  
+            end)  
+              
+            pcall(onClick)  
+        end)  
+          
+        return button  
+    end  
+  
+    -- Create buttons  
+    createStyledButton('âž• Add Friend', Color3.fromRGB(76, 175, 80), function()  
+        FriendsApp:addFakeFriend(input.Text)  
+        input.Text = ''  
+        input:CaptureFocus()  
+    end)  
+  
+    createStyledButton('â­ Famous Friends', Color3.fromRGB(156, 39, 176), function()  
+        local famousFriends = {  
+            "CammyxBoba",  
+            "RoplexYoutube",  
+            "TheMeganPlays",  
+            "newfissy",  
+            "Bethink",  
+            "Fishy",  
+            "CookieCutter",  
+            "notiamsanna",  
+            "mikedrop937"  
+        }  
+          
+        for _, friendName in ipairs(famousFriends) do  
+            task.wait(0.2)  
+            FriendsApp:addFakeFriend(friendName)  
+        end  
+    end)  
+  
+    createStyledButton('ðŸ—‘ï¸ Clear All', Color3.fromRGB(244, 67, 54), function()  
+        FriendsApp:clearAllFakeFriends()  
+    end)  
+  
+    -- DC Credit  
+    local creditLabel = Instance.new('TextLabel')  
+    creditLabel.Size = UDim2.new(1, 0, 0, 25)  
+    creditLabel.Position = UDim2.new(0, 0, 1, -25)  
+    creditLabel.BackgroundTransparency = 1  
+    creditLabel.Text = 'DC: plastica1'  
+    creditLabel.Font = Enum.Font.FredokaOne  
+    creditLabel.TextSize = 16  
+    creditLabel.TextColor3 = C
